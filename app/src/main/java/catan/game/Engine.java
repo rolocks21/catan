@@ -1,8 +1,13 @@
 package catan.game;
 
 import catan.model.*;
+import java.util.ArrayList;
 import java.util.EnumMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Random;
+import java.util.Set;
+import java.util.TreeSet;
 
 public final class Engine {
     private final GameState s;
@@ -19,11 +24,15 @@ public final class Engine {
 
     public Result apply(int player, Action action) {
         if (s.phase == Phase.GAME_OVER) return Result.failure("The game is over");
-        if (player != s.current) return Result.failure("It's not your turn");
+        if (player < 0 || player >= s.players.size()) return Result.failure("Unknown player");
+        boolean isDiscard = action instanceof Action.Discard;
+        if (!isDiscard && player != s.current) return Result.failure("It's not your turn");
         return switch (action) {
             case Action.PlaceSetupSettlement a -> placeSetupSettlement(player, a.vertex());
             case Action.PlaceSetupRoad a -> placeSetupRoad(player, a.edge());
             case Action.RollDice a -> rollDice();
+            case Action.Discard a -> discard(player, a.cards());
+            case Action.MoveRobber a -> moveRobber(player, a.hex(), a.victim());
             case Action.EndTurn a -> endTurn();
         };
     }
@@ -76,10 +85,79 @@ public final class Engine {
     private Result rollDice() {
         if (s.phase != Phase.ROLL) return Result.failure("You can't roll right now");
         int total = rng.nextInt(6) + 1 + rng.nextInt(6) + 1;
+        return resolveRoll(total);
+    }
+
+    Result resolveRoll(int total) {
         s.lastRoll = total;
-        if (total != 7) distribute(total);
+        if (total != 7) {
+            distribute(total);
+            s.phase = Phase.MAIN;
+            return Result.success();
+        }
+        s.discardOwed.clear();
+        for (Player p : s.players) {
+            if (p.totalCards() > 7) s.discardOwed.put(p.id, p.totalCards() / 2);
+        }
+        s.phase = s.discardOwed.isEmpty() ? Phase.MOVE_ROBBER : Phase.DISCARD;
+        return Result.success();
+    }
+
+    private Result discard(int player, Map<Resource, Integer> cards) {
+        if (s.phase != Phase.DISCARD) return Result.failure("Nobody has to discard right now");
+        Integer owed = s.discardOwed.get(player);
+        if (owed == null) return Result.failure("You don't have to discard");
+
+        Player p = s.players.get(player);
+        int total = 0;
+        for (var entry : cards.entrySet()) {
+            int n = entry.getValue();
+            if (n < 0) return Result.failure("Invalid card count");
+            if (n > p.count(entry.getKey())) return Result.failure("You don't have those cards");
+            total += n;
+        }
+        if (total != owed) return Result.failure("You must discard exactly " + owed + " cards");
+
+        for (var entry : cards.entrySet()) {
+            p.add(entry.getKey(), -entry.getValue());
+            s.bank.merge(entry.getKey(), entry.getValue(), Integer::sum);
+        }
+        s.discardOwed.remove(player);
+        if (s.discardOwed.isEmpty()) s.phase = Phase.MOVE_ROBBER;
+        return Result.success();
+    }
+
+    private Result moveRobber(int player, Hex hex, Integer victim) {
+        if (s.phase != Phase.MOVE_ROBBER) return Result.failure("You can't move the robber right now");
+        if (!s.board.tiles().containsKey(hex)) return Result.failure("That tile isn't on the board");
+        if (hex.equals(s.robber)) return Result.failure("The robber must move to a different tile");
+
+        Set<Integer> candidates = new TreeSet<>();
+        for (int i = 0; i < 6; i++) {
+            Building b = s.buildings.get(new Vertex(hex, hex.neighbor(i), hex.neighbor(i + 1)));
+            if (b != null && b.owner() != player) candidates.add(b.owner());
+        }
+        if (!candidates.isEmpty() && victim == null) return Result.failure("Choose a player to steal from");
+        if (victim != null && !candidates.contains(victim)) {
+            return Result.failure("You can only steal from a player next to that tile");
+        }
+
+        s.robber = hex;
+        if (victim != null) steal(player, victim);
         s.phase = Phase.MAIN;
         return Result.success();
+    }
+
+    private void steal(int thief, int victim) {
+        Player v = s.players.get(victim);
+        if (v.totalCards() == 0) return;
+        List<Resource> pool = new ArrayList<>();
+        for (Resource r : Resource.values()) {
+            for (int i = 0; i < v.count(r); i++) pool.add(r);
+        }
+        Resource taken = pool.get(rng.nextInt(pool.size()));
+        v.add(taken, -1);
+        s.players.get(thief).add(taken, 1);
     }
 
     private Result endTurn() {

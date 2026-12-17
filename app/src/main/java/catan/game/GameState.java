@@ -9,6 +9,7 @@ public final class GameState {
     public final Map<Vertex, Building> buildings = new HashMap<>();
     public final Map<Edge, Integer> roads = new HashMap<>();
     public final EnumMap<Resource, Integer> bank = new EnumMap<>(Resource.class);
+    public final Map<Integer, Integer> discardOwed = new HashMap<>();   // player id -> cards still to discard
     public Hex robber;
     public int current = 0;
     public int lastRoll;
