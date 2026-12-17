@@ -33,17 +33,20 @@ public final class Engine {
             case Action.RollDice a -> rollDice();
             case Action.Discard a -> discard(player, a.cards());
             case Action.MoveRobber a -> moveRobber(player, a.hex(), a.victim());
+            case Action.BuildRoad a -> buildRoad(player, a.edge());
+            case Action.BuildSettlement a -> buildSettlement(player, a.vertex());
+            case Action.BuildCity a -> buildCity(player, a.vertex());
             case Action.EndTurn a -> endTurn();
         };
     }
+
+    // ---------- setup ----------
 
     private Result placeSetupSettlement(int player, Vertex v) {
         if (s.phase != Phase.SETUP_SETTLEMENT) return Result.failure("Place a road now");
         if (!s.board.vertices().contains(v)) return Result.failure("That's not a corner on this board");
         if (s.buildings.containsKey(v)) return Result.failure("That corner is already taken");
-        for (Vertex n : s.board.neighborsOf(v)) {
-            if (s.buildings.containsKey(n)) return Result.failure("Too close to another settlement");
-        }
+        if (tooCloseToBuilding(v)) return Result.failure("Too close to another settlement");
 
         s.buildings.put(v, new Building(player, Building.Type.SETTLEMENT));
         s.players.get(player).settlementsLeft--;
@@ -81,6 +84,8 @@ public final class Engine {
         }
         return Result.success();
     }
+
+    // ---------- dice and the seven ----------
 
     private Result rollDice() {
         if (s.phase != Phase.ROLL) return Result.failure("You can't roll right now");
@@ -159,6 +164,111 @@ public final class Engine {
         v.add(taken, -1);
         s.players.get(thief).add(taken, 1);
     }
+
+    // ---------- building ----------
+
+    private Result buildRoad(int player, Edge e) {
+        if (s.phase != Phase.MAIN) return Result.failure("Roll the dice before building");
+        if (!s.board.edges().contains(e)) return Result.failure("That's not a side on this board");
+        if (s.roads.containsKey(e)) return Result.failure("That side already has a road");
+
+        Player p = s.players.get(player);
+        if (p.roadsLeft <= 0) return Result.failure("You have no roads left");
+        if (!roadConnects(player, e)) {
+            return Result.failure("A road must connect to your roads or buildings");
+        }
+        if (!canAfford(p, Costs.ROAD)) return Result.failure("You can't afford a road");
+
+        pay(p, Costs.ROAD);
+        s.roads.put(e, player);
+        p.roadsLeft--;
+        return Result.success();
+    }
+
+    private Result buildSettlement(int player, Vertex v) {
+        if (s.phase != Phase.MAIN) return Result.failure("Roll the dice before building");
+        if (!s.board.vertices().contains(v)) return Result.failure("That's not a corner on this board");
+        if (s.buildings.containsKey(v)) return Result.failure("That corner is already taken");
+        if (tooCloseToBuilding(v)) return Result.failure("Too close to another settlement");
+
+        Player p = s.players.get(player);
+        if (p.settlementsLeft <= 0) return Result.failure("You have no settlements left");
+        if (!touchesOwnRoad(player, v)) {
+            return Result.failure("A settlement must connect to one of your roads");
+        }
+        if (!canAfford(p, Costs.SETTLEMENT)) return Result.failure("You can't afford a settlement");
+
+        pay(p, Costs.SETTLEMENT);
+        s.buildings.put(v, new Building(player, Building.Type.SETTLEMENT));
+        p.settlementsLeft--;
+        return Result.success();
+    }
+
+    private Result buildCity(int player, Vertex v) {
+        if (s.phase != Phase.MAIN) return Result.failure("Roll the dice before building");
+        Building b = s.buildings.get(v);
+        if (b == null || b.owner() != player) {
+            return Result.failure("You can only upgrade your own settlement");
+        }
+        if (b.type() == Building.Type.CITY) return Result.failure("That's already a city");
+
+        Player p = s.players.get(player);
+        if (p.citiesLeft <= 0) return Result.failure("You have no cities left");
+        if (!canAfford(p, Costs.CITY)) return Result.failure("You can't afford a city");
+
+        pay(p, Costs.CITY);
+        s.buildings.put(v, new Building(player, Building.Type.CITY));
+        p.citiesLeft--;
+        p.settlementsLeft++;
+        return Result.success();
+    }
+
+    private boolean tooCloseToBuilding(Vertex v) {
+        for (Vertex n : s.board.neighborsOf(v)) {
+            if (s.buildings.containsKey(n)) return true;
+        }
+        return false;
+    }
+
+    private boolean touchesOwnRoad(int player, Vertex v) {
+        for (Edge e : s.board.edgesOf(v)) {
+            Integer owner = s.roads.get(e);
+            if (owner != null && owner == player) return true;
+        }
+        return false;
+    }
+
+    private boolean roadConnects(int player, Edge e) {
+        for (Vertex v : s.board.endsOf(e)) {
+            Building b = s.buildings.get(v);
+            if (b != null) {
+                if (b.owner() == player) return true;
+                continue;   // an opponent's building cuts the network at this corner
+            }
+            for (Edge other : s.board.edgesOf(v)) {
+                if (other.equals(e)) continue;
+                Integer owner = s.roads.get(other);
+                if (owner != null && owner == player) return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean canAfford(Player p, Map<Resource, Integer> cost) {
+        for (var entry : cost.entrySet()) {
+            if (p.count(entry.getKey()) < entry.getValue()) return false;
+        }
+        return true;
+    }
+
+    private void pay(Player p, Map<Resource, Integer> cost) {
+        for (var entry : cost.entrySet()) {
+            p.add(entry.getKey(), -entry.getValue());
+            s.bank.merge(entry.getKey(), entry.getValue(), Integer::sum);
+        }
+    }
+
+    // ---------- turn flow and production ----------
 
     private Result endTurn() {
         if (s.phase != Phase.MAIN) return Result.failure("Roll the dice first");

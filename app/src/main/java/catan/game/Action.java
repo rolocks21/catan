@@ -11,6 +11,9 @@ public sealed interface Action {
     record PlaceSetupRoad(Edge edge) implements Action {}
     record RollDice() implements Action {}
     record Discard(Map<Resource, Integer> cards) implements Action {}
-    record MoveRobber(Hex hex, Integer victim) implements Action {}   // victim is null if no one to steal from
+    record MoveRobber(Hex hex, Integer victim) implements Action {}
+    record BuildRoad(Edge edge) implements Action {}
+    record BuildSettlement(Vertex vertex) implements Action {}
+    record BuildCity(Vertex vertex) implements Action {}
     record EndTurn() implements Action {}
 }
